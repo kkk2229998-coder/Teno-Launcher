@@ -1,0 +1,194 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/my/launcher
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.my.launcher'
+            compileSdk 34
+            defaultConfig { applicationId 'com.my.launcher'; minSdk 29; targetSdk 29; versionCode 1; versionName '1.0' }
+            lint { checkReleaseBuilds false }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="E5 Launcher">
+              <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask"
+                  android:theme="@android:style/Theme.Wallpaper.NoTitleBar">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                  <category android:name="android.intent.category.HOME"/>
+                  <category android:name="android.intent.category.DEFAULT"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/my/launcher/MainActivity.java <<'EOF'
+          package com.my.launcher;
+
+          import android.app.Activity;
+          import android.content.*;
+          import android.content.pm.*;
+          import android.graphics.*;
+          import android.graphics.drawable.*;
+          import android.os.Bundle;
+          import android.view.*;
+          import android.widget.*;
+          import java.util.*;
+
+          public class MainActivity extends Activity {
+            final String[] NAMES = {"обычные", "как на iOS", "тёмные"};
+            List<ResolveInfo> apps = new ArrayList<>();
+            GridView grid;
+            Button button;
+            int style;
+
+            int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+            @Override protected void onCreate(Bundle state) {
+              super.onCreate(state);
+              style = getPreferences(MODE_PRIVATE).getInt("style", 0);
+              LinearLayout root = new LinearLayout(this);
+              root.setOrientation(LinearLayout.VERTICAL);
+              root.setFitsSystemWindows(true);
+
+              TextClock date = new TextClock(this);
+              date.setFormat12Hour("EEEE, d MMMM");
+              date.setFormat24Hour("EEEE, d MMMM");
+              style(date, 18);
+              root.addView(date);
+
+              TextClock clock = new TextClock(this);
+              clock.setFormat12Hour("h:mm");
+              clock.setFormat24Hour("HH:mm");
+              style(clock, 140);
+              clock.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+              clock.setTextScaleX(0.55f);
+              clock.setIncludeFontPadding(false);
+              root.addView(clock);
+
+              button = new Button(this);
+              button.setOnClickListener(v -> {
+                style = (style + 1) % NAMES.length;
+                getPreferences(MODE_PRIVATE).edit().putInt("style", style).apply();
+                show();
+              });
+              root.addView(button, new LinearLayout.LayoutParams(-2, -2));
+              ((LinearLayout.LayoutParams) button.getLayoutParams()).gravity = Gravity.CENTER;
+
+              grid = new GridView(this);
+              grid.setNumColumns(4);
+              grid.setVerticalSpacing(dp(16));
+              grid.setOnItemClickListener((p, v, i, id) -> {
+                ActivityInfo a = apps.get(i).activityInfo;
+                try {
+                  startActivity(new Intent(Intent.ACTION_MAIN)
+                      .addCategory(Intent.CATEGORY_LAUNCHER)
+                      .setClassName(a.packageName, a.name)
+                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                } catch (Exception e) {
+                  Toast.makeText(this, "Не открылось", Toast.LENGTH_SHORT).show();
+                }
+              });
+              root.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
+              setContentView(root);
+            }
+
+            void style(TextView t, int size) {
+              t.setTextSize(size);
+              t.setTextColor(Color.WHITE);
+              t.setShadowLayer(8, 0, 2, Color.BLACK);
+              t.setGravity(Gravity.CENTER);
+            }
+
+            @Override protected void onResume() {
+              super.onResume();
+              PackageManager pm = getPackageManager();
+              apps = pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0);
+              apps.sort(new ResolveInfo.DisplayNameComparator(pm));
+              show();
+            }
+
+            @Override public void onBackPressed() { }
+
+            Bitmap icon(Drawable d) {
+              int s = dp(56);
+              Bitmap b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+              Canvas c = new Canvas(b);
+              if (style > 0) {
+                Path path = new Path();
+                path.addRoundRect(0, 0, s, s, s * 0.23f, s * 0.23f, Path.Direction.CW);
+                c.clipPath(path);
+              }
+              if (style > 0 && d instanceof AdaptiveIconDrawable) {
+                AdaptiveIconDrawable a = (AdaptiveIconDrawable) d;
+                for (Drawable layer : new Drawable[]{a.getBackground(), a.getForeground()}) {
+                  if (layer == null) continue;
+                  layer.setBounds(-s / 4, -s / 4, s + s / 4, s + s / 4);
+                  layer.draw(c);
+                }
+              } else {
+                if (style > 0) c.drawColor(Color.WHITE);
+                d.setBounds(0, 0, s, s);
+                d.draw(c);
+              }
+              return b;
+            }
+
+            void show() {
+              button.setText("Иконки: " + NAMES[style]);
+              PackageManager pm = getPackageManager();
+              grid.setAdapter(new BaseAdapter() {
+                public int getCount() { return apps.size(); }
+                public Object getItem(int i) { return apps.get(i); }
+                public long getItemId(int i) { return i; }
+                public View getView(int i, View old, ViewGroup parent) {
+                  TextView t = old != null ? (TextView) old : new TextView(MainActivity.this);
+                  style(t, 11);
+                  t.setLines(1);
+                  t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                  ImageView tmp = new ImageView(MainActivity.this);
+                  BitmapDrawable d = new BitmapDrawable(getResources(), icon(apps.get(i).loadIcon(pm)));
+                  if (style == 2) {
+                    ColorMatrix m = new ColorMatrix();
+                    m.setSaturation(0);
+                    ColorMatrix dark = new ColorMatrix();
+                    dark.setScale(0.5f, 0.5f, 0.55f, 1);
+                    m.postConcat(dark);
+                    d.setColorFilter(new ColorMatrixColorFilter(m));
+                  }
+                  t.setCompoundDrawablesWithIntrinsicBounds(null, d, null, null);
+                  t.setText(apps.get(i).loadLabel(pm));
+                  return t;
+                }
+              });
+            }
+          }
+          EOF
+          sed -i '/ImageView tmp/d' app/src/main/java/com/my/launcher/MainActivity.java
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: E5-Launcher
+          path: app/build/outputs/apk/debug/app-debug.apk
+          
